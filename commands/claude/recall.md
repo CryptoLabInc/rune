@@ -26,6 +26,9 @@ group. Synthesize them into a short, direct answer:
 - Empty results → say no relevant records were found and answer from general
   knowledge only, marked as such. If the conversation is producing a decision
   worth saving, suggest `/rune:capture`.
+- `RECALL_LOOKS_LIKE_DEDUP` → the query nearly repeated an insight captured or
+  recalled in this session, so it was refused before anything was sent. Do not
+  retry or rephrase it to check for duplicates; ask an actual question instead.
 - `ok: false` → relay the error and its hint. For `CONSOLE_DECRYPTION_ERROR`
   or `DataLoss`, explain that stored metadata could not be validated and ask
   the Console administrator to investigate integrity and legacy migration
