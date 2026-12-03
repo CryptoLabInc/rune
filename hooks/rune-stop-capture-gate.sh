@@ -56,7 +56,8 @@ new=$((cur - last))
 # Always advance the mark first so a crash below can never re-nudge the same span.
 printf '%s' "$cur" > "$state"
 
-if tail -n +$((last + 1)) "$transcript" | grep -q 'mcp__plugin_rune_rune__capture'; then
+# Match a tool_use record, not a mention of the tool name in hook text or tool lists.
+if tail -n +$((last + 1)) "$transcript" | grep -qE '"type":"tool_use","id":"[^"]*","name":"mcp__plugin_rune_rune__capture"'; then
   exit 0
 fi
 
