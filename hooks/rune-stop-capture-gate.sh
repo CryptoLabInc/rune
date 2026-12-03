@@ -61,6 +61,6 @@ if tail -n +$((last + 1)) "$transcript" | grep -q 'mcp__plugin_rune_rune__captur
 fi
 
 cat <<'EOF'
-{"decision":"block","reason":"RUNE checkpoint before you finish: review the work in this turn. If it produced a decision and its rationale, a root cause and fix, a rejected alternative, or context a teammate would search for later, call mcp__plugin_rune_rune__capture now with a self-contained insight (and context). Near-duplicates are dropped server-side, so capture when in doubt. If nothing in this turn is worth the team remembering, do not explain — just stop."}
+{"decision":"block","reason":"RUNE checkpoint before you finish: review the work in this turn. If it produced a decision and its rationale, a root cause and fix, a rejected alternative, or context a teammate would search for later, call mcp__plugin_rune_rune__capture now with a self-contained insight (and context). Every capture is stored as a separate record, so capture each decision once, and again only when it changes. If nothing in this turn is worth the team remembering, or it is already captured and unchanged, do not explain — just stop."}
 EOF
 exit 0
