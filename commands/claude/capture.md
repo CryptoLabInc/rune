@@ -36,7 +36,10 @@ if known; a new capture does not replace the old record.
 
 Result handling:
 
-- `captured: true` → confirm briefly, citing `record_id`.
+- `captured: true` → confirm briefly, citing `record_id`. Newer runtimes may
+  add `related`: similar captures or recall results from this session, found
+  locally. It is a hint; nothing was merged or filtered. If this capture
+  changes one of them, say what changed and cite its `record_id`.
 - `captured: false` → older runtimes may reject near-duplicates. Relay the
   returned reason without assuming every runtime performs a similarity check.
   Do not retry automatically.
