@@ -22,7 +22,7 @@
 # agent to capture only if warranted and to otherwise stop, so the cost of a
 # false positive is one short model turn.
 #
-# Dependencies: bash, grep, sed, wc, tail, head, tr, mkdir. No jq/python.
+# Dependencies: bash, grep, sed, wc, dd, head, tr, mkdir, find. No jq/python.
 
 cfg="$HOME/.rune/config.json"
 [ -f "$cfg" ] || exit 0
@@ -46,6 +46,8 @@ session=$(field session_id)
 state_dir="$HOME/.rune/hooks/stop"
 mkdir -p "$state_dir" 2>/dev/null || exit 0
 state="$state_dir/$session"
+# One mark file per session; drop marks of sessions idle for 30 days.
+find "$state_dir" -type f -mtime +30 -delete 2>/dev/null
 
 # The mark is a byte offset into the transcript, so reading a span is a seek
 # plus O(span) work no matter how large the transcript has grown.

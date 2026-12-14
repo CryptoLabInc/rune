@@ -144,6 +144,28 @@ test_e_bad_state_file_is_tolerated() {
   run_hook false; check "mixed state does not crash" test "$RC" -eq 0 -a -z "$ERR"
 }
 
+test_h_unwritable_mark_stays_silent() {
+  new_env "h: a mark that cannot be written never re-nudges"
+  filler 40
+  mkdir -p "$STATE"   # a directory where the mark file should be
+  run_hook false; check "silent when the mark cannot be advanced" is_silent
+  filler 40
+  run_hook false; check "still silent on the next stop" is_silent
+}
+
+test_i_old_marks_are_pruned() {
+  new_env "i: marks of sessions idle for 30 days are removed"
+  mkdir -p "$(dirname "$STATE")"
+  old="$(dirname "$STATE")/old-session"
+  recent="$(dirname "$STATE")/recent-session"
+  printf '1' > "$old"; printf '1' > "$recent"
+  touch -t 202001010000 "$old"
+  filler 5
+  run_hook false
+  check "old mark removed" test ! -e "$old"
+  check "recent mark kept" test -e "$recent"
+}
+
 # big_transcript <bytes>: filler lines up to roughly that size.
 big_transcript() { yes "$FILLER" | head -c "$1" > "$T"; printf '\n' >> "$T"; }
 

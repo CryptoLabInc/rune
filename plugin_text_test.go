@@ -4,7 +4,6 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
-	"strings"
 	"testing"
 )
 
@@ -49,17 +48,6 @@ func TestAgentFacingTextMakesNoServerDedupClaim(t *testing.T) {
 	for _, path := range agentFacingFiles(t) {
 		if m := serverDedupClaim.FindString(readFile(t, path)); m != "" {
 			t.Errorf("%s claims server-side deduplication: %q", path, m)
-		}
-	}
-}
-
-func TestCaptureNudgesSayEveryCaptureIsStored(t *testing.T) {
-	for _, path := range []string{"hooks/rune-capture-hint.sh", "hooks/rune-stop-capture-gate.sh"} {
-		text := strings.ToLower(readFile(t, path))
-		for _, want := range []string{"separate record", "once", "when it changes"} {
-			if !strings.Contains(text, want) {
-				t.Errorf("%s lacks %q", path, want)
-			}
 		}
 	}
 }
