@@ -10,6 +10,7 @@
 # Gating (all must hold, otherwise silent exit 0 so the turn ends normally):
 #   1. RUNE is configured and active (fail-closed like the SessionStart hint).
 #   2. stop_hook_active is not true — we already nudged this turn; never loop.
+#      That pass only moves the mark to the end of the transcript.
 #   3. The transcript grew by at least RUNE_STOP_HOOK_MIN_LINES (default 30)
 #      since the last nudge in this session, i.e. real work happened.
 #   4. No capture tool call appears in that new span — the agent already
@@ -32,7 +33,8 @@ input=$(cat)
 # Minimal JSON field extraction; the hook payload is flat and machine-written.
 field() { printf '%s' "$input" | grep -oE "\"$1\"[[:space:]]*:[[:space:]]*\"[^\"]*\"" | head -1 | sed -E 's/^"[^"]*"[[:space:]]*:[[:space:]]*"//; s/"$//'; }
 
-printf '%s' "$input" | grep -qE '"stop_hook_active"[[:space:]]*:[[:space:]]*true' && exit 0
+active=0
+printf '%s' "$input" | grep -qE '"stop_hook_active"[[:space:]]*:[[:space:]]*true' && active=1
 
 transcript=$(field transcript_path)
 [ -n "$transcript" ] && [ -f "$transcript" ] || exit 0
@@ -49,6 +51,14 @@ last=0
 [ -n "$last" ] || last=0
 
 cur=$(wc -l < "$transcript" | tr -dc '0-9')
+
+# Continuation after a nudge: move the mark past it (and past any capture it
+# provoked) so that capture is not mistaken for work done in the next span.
+if [ "$active" = 1 ]; then
+  printf '%s' "$cur" > "$state" 2>/dev/null
+  exit 0
+fi
+
 min=${RUNE_STOP_HOOK_MIN_LINES:-30}
 new=$((cur - last))
 [ "$new" -ge "$min" ] || exit 0
