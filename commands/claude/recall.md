@@ -13,13 +13,17 @@ Optional: `topk` (default 5), `since` (ISO date).
 The tool returns recency-weighted results, each `{ record_id, author, insight,
 context, score }`. Newer runtimes also return `timestamp` (the record time its
 writer claimed) and, for results that look like the same matter, `group` and
-`group_label` (`possibly same matter, newer` or `older`), newest first within a
-group. Synthesize them into a short, direct answer:
+`group_label` (`possibly same matter, newer` or `older`). A group is ordered
+newest first, and labelled, only when every member has a usable record time;
+otherwise it keeps rank order and has no `group_label`. Synthesize them into a
+short, direct answer:
 
 - Lead with what organizational memory says, grounded in the `insight` fields;
   draw on `context` for detail.
 - Results sharing a `group` may record the same matter at different times.
-  Lead with the newest and say that it may supersede the older ones.
+  When they are labelled, lead with the newer one and say the older ones may
+  have been superseded; check which is current rather than assuming it. Without
+  labels, say they may be the same matter and that their order is unknown.
 - Cite sources by `record_id`. The optional `author` field is client-supplied
   metadata and may be empty; do not treat it as verified human attribution or
   infer who made a decision from it alone.
