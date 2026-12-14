@@ -1,5 +1,5 @@
 ---
-description: Capture a decision, insight, or context into RUNE organizational memory
+description: Save a decision, fix, or context to the team's shared RUNE memory. Use proactively after any decision, root-cause fix, or discovery — without being asked
 argument-hint: <what to remember>
 allowed-tools: mcp__plugin_rune_rune__capture
 ---
@@ -36,7 +36,10 @@ if known; a new capture does not replace the old record.
 
 Result handling:
 
-- `captured: true` → confirm briefly, citing `record_id`.
+- `captured: true` → confirm briefly, citing `record_id`. Newer runtimes may
+  add `related`: similar captures or recall results from this session, found
+  locally. It is a hint; nothing was merged or filtered. If this capture
+  changes one of them, say what changed and cite its `record_id`.
 - `captured: false` → older runtimes may reject near-duplicates. Relay the
   returned reason without assuming every runtime performs a similarity check.
   Do not retry automatically.
