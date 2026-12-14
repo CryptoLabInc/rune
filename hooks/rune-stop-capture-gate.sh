@@ -12,7 +12,8 @@
 #   2. stop_hook_active is not true — we already nudged this turn; never loop.
 #      That pass only moves the mark to the end of the transcript.
 #   3. The transcript grew by at least RUNE_STOP_HOOK_MIN_LINES (default 30)
-#      since the last nudge in this session, i.e. real work happened.
+#      lines since the last nudge in this session, i.e. real work happened.
+#      Only the last 16 MiB of the new span is examined.
 #   4. No capture tool call appears in that new span — the agent already
 #      captured on its own.
 #
@@ -21,7 +22,7 @@
 # agent to capture only if warranted and to otherwise stop, so the cost of a
 # false positive is one short model turn.
 #
-# Dependencies: bash, grep, sed, wc, tail, mkdir. No jq/python.
+# Dependencies: bash, grep, sed, wc, tail, head, tr, mkdir. No jq/python.
 
 cfg="$HOME/.rune/config.json"
 [ -f "$cfg" ] || exit 0
@@ -46,28 +47,52 @@ state_dir="$HOME/.rune/hooks/stop"
 mkdir -p "$state_dir" 2>/dev/null || exit 0
 state="$state_dir/$session"
 
+# The mark is a byte offset into the transcript, so reading a span is a seek
+# plus O(span) work no matter how large the transcript has grown.
 last=0
-[ -f "$state" ] && last=$(tr -dc '0-9' < "$state")
-[ -n "$last" ] || last=0
+[ -f "$state" ] && last=$(head -c 20 "$state" 2>/dev/null)
+case "$last" in '' | *[!0-9]* | ????????????????*) last=0 ;; esac
 
-cur=$(wc -l < "$transcript" | tr -dc '0-9')
+cur=$(wc -c < "$transcript" 2>/dev/null | tr -dc '0-9')
+[ -n "$cur" ] || exit 0
+
+set_mark() { { printf '%s' "$1" > "$state"; } 2>/dev/null; }
 
 # Continuation after a nudge: move the mark past it (and past any capture it
 # provoked) so that capture is not mistaken for work done in the next span.
-if [ "$active" = 1 ]; then
-  printf '%s' "$cur" > "$state" 2>/dev/null
+# A transcript that shrank below the mark was rotated or truncated: restart.
+if [ "$active" = 1 ] || [ "$cur" -lt "$last" ]; then
+  set_mark "$cur"
   exit 0
 fi
 
+# Scan at most the last 16 MiB of the new span.
+max_scan=16777216
+start=$last
+[ $((cur - start)) -le "$max_scan" ] || start=$((cur - max_scan))
+
+# Read exactly [start, cur). dd with a large block size is much faster than
+# tail -c on BSD, so copy the sub-block lead-in bytewise and the rest blockwise.
+span() {
+  local bs=4096 r
+  r=$(((bs - start % bs) % bs))
+  {
+    [ "$r" -eq 0 ] || dd if="$transcript" bs=1 skip="$start" count="$r" 2>/dev/null
+    dd if="$transcript" bs="$bs" skip=$(((start + r) / bs)) 2>/dev/null
+  } | head -c $((cur - start))
+}
+
+[ "$cur" -gt "$start" ] || exit 0
 min=${RUNE_STOP_HOOK_MIN_LINES:-30}
-new=$((cur - last))
-[ "$new" -ge "$min" ] || exit 0
+case "$min" in '' | *[!0-9]*) min=30 ;; esac
+new=$(span | wc -l | tr -dc '0-9')
+[ "${new:-0}" -ge "$min" ] || exit 0
 
 # Always advance the mark first so a crash below can never re-nudge the same span.
-printf '%s' "$cur" > "$state"
+set_mark "$cur" || exit 0
 
 # Match a tool_use record, not a mention of the tool name in hook text or tool lists.
-if tail -n +$((last + 1)) "$transcript" | grep -qE '"type":"tool_use","id":"[^"]*","name":"mcp__plugin_rune_rune__capture"'; then
+if span | grep -qE '"type":"tool_use","id":"[^"]*","name":"mcp__plugin_rune_rune__capture"'; then
   exit 0
 fi
 

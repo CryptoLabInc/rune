@@ -78,6 +78,15 @@ test_b_capture_in_span_suppresses() {
   run_hook false; check "silent" is_silent
 }
 
+test_b3_capture_right_after_mark_is_seen() {
+  new_env "b3: a capture starting right after the mark is inside the next span"
+  filler 40
+  run_hook false; check "first stop nudges" is_nudge
+  printf '%s\n' "$CAPTURE" >> "$T"
+  filler 35
+  run_hook false; check "capture in the new span suppresses" is_silent
+}
+
 test_b2_mention_does_not_suppress() {
   new_env "b2: a mention of the tool name is not a capture"
   filler 40
@@ -108,6 +117,69 @@ test_g_always_exit_zero() {
   run_hook false; check "dormant config is silent" is_silent
   rm -f "$H/.rune/config.json"
   run_hook false; check "missing config is silent" is_silent
+}
+
+test_d_truncated_transcript_resets_mark() {
+  new_env "d: a transcript that shrinks below the mark resets the mark"
+  filler 300
+  run_hook false; check "first stop nudges" is_nudge
+  : > "$T"
+  filler 10
+  run_hook false; check "shrunk transcript is silent" is_silent
+  filler 30
+  run_hook false; check "next 30 lines nudge again" is_nudge
+}
+
+test_e_bad_state_file_is_tolerated() {
+  new_env "e: non-numeric or empty state file counts as 0"
+  filler 40
+  mkdir -p "$(dirname "$STATE")"
+  printf 'garbage' > "$STATE"
+  run_hook false; check "non-numeric state nudges" is_nudge
+  printf '' > "$STATE"
+  filler 40
+  run_hook false; check "empty state nudges" is_nudge
+  printf '12abc34\n' > "$STATE"
+  filler 40
+  run_hook false; check "mixed state does not crash" test "$RC" -eq 0 -a -z "$ERR"
+}
+
+# big_transcript <bytes>: filler lines up to roughly that size.
+big_transcript() { yes "$FILLER" | head -c "$1" > "$T"; printf '\n' >> "$T"; }
+
+LIMIT_MS=${RUNE_STOP_TEST_LIMIT_MS:-1000}
+
+test_f_large_transcript_is_bounded() {
+  new_env "f: 64 MiB transcript is scanned in bounded time"
+  big_transcript $((64 * 1024 * 1024))
+  printf '%s\n' "$CAPTURE" >> "$T"
+  filler 40
+  local t0 t1
+  t0=$(now_ms); run_hook false; t1=$(now_ms)
+  echo "  (f) 64 MiB, no state, capture in final window: $((t1 - t0)) ms"
+  check "capture inside the final window suppresses" is_silent
+  check "completes in under ${LIMIT_MS} ms" test $((t1 - t0)) -lt "$LIMIT_MS"
+
+  new_env "f: 64 MiB transcript with no capture nudges"
+  big_transcript $((64 * 1024 * 1024))
+  t0=$(now_ms); run_hook false; t1=$(now_ms)
+  echo "  (f) 64 MiB, no state, no capture: $((t1 - t0)) ms"
+  check "nudges" is_nudge
+  check "completes in under ${LIMIT_MS} ms" test $((t1 - t0)) -lt "$LIMIT_MS"
+
+  filler 40
+  t0=$(now_ms); run_hook false; t1=$(now_ms)
+  echo "  (f) 64 MiB, mark at previous end, 40 new lines: $((t1 - t0)) ms"
+  check "second span nudges" is_nudge
+  check "completes in under ${LIMIT_MS} ms" test $((t1 - t0)) -lt "$LIMIT_MS"
+}
+
+test_f2_scan_window_is_capped() {
+  new_env "f2: only the last 16 MiB of an oversized span is scanned"
+  printf '%s\n' "$CAPTURE" > "$T"
+  yes "$FILLER" | head -c $((20 * 1024 * 1024)) >> "$T"
+  printf '\n' >> "$T"
+  run_hook false; check "capture older than the window does not suppress" is_nudge
 }
 
 for t in $(declare -F | awk '{print $3}' | /usr/bin/grep '^test_'); do
