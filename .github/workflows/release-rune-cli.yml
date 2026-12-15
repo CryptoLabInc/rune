@@ -2,6 +2,10 @@ name: Release rune CLI
 
 # Workflow creates a prerelease when any `v*` tag is pushed; maintainer
 # later promotes prerelease to release via GitHub
+#
+# Flow: build -> draft release (assets + manifest) -> sign (manifest.json,
+# checksums.txt; gated by the release-signing environment) -> publish.
+# A tag whose release is already published is refused.
 
 on:
   push:
@@ -14,13 +18,13 @@ on:
         required: true
         type: string
       dry_run:
-        description: 'Build and smoke-test but skip publishing prerelease'
+        description: 'Build and smoke-test but skip the draft, signing and publishing'
         required: false
         type: boolean
         default: false
 
 permissions:
-  contents: write # softprops/action-gh-release
+  contents: read
 
 jobs:
   build:
@@ -110,11 +114,13 @@ jobs:
           retention-days: 1
 
   release:
-    name: Publish prerelease
+    name: Create draft release
     needs: build
     runs-on: ubuntu-latest
     permissions:
-      contents: write  # softprops/action-gh-release
+      contents: write  # softprops/action-gh-release (draft)
+    outputs:
+      version: ${{ steps.version.outputs.version }}
     steps:
       - name: Resolve version
         id: version
@@ -132,6 +138,15 @@ jobs:
         uses: actions/checkout@v6
         with:
           ref: ${{ steps.version.outputs.version }}
+
+      - name: Refuse an existing release
+        if: github.event_name != 'workflow_dispatch' || !inputs.dry_run
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ steps.version.outputs.version }}
+        run: bash .github/scripts/release-signing.sh guard "$VERSION"
 
       - name: Download artifacts
         uses: actions/download-artifact@v8
@@ -245,17 +260,27 @@ jobs:
 
           mkdir -p _downstream/runed _downstream/rune-mcp
 
+          # Download every downstream asset with its signed hash file, check
+          # the signatures against release-keys.pem and re-hash each asset.
+          # The manifest below only uses hashes computed here.
           # runed
           gh release download "${RUNED_VERSION}" \
             --repo CryptoLabInc/runed \
-            --pattern '*.sha256' \
+            --pattern '*.tar.gz' \
+            --pattern '*.tar.gz.sha256' \
+            --pattern '*.tar.gz.sha256.sig' \
             --dir _downstream/runed
 
           # rune-mcp
           gh release download "${RUNE_MCP_VERSION}" \
             --repo CryptoLabInc/rune-mcp \
             --pattern 'checksums.txt' \
+            --pattern 'checksums.txt.sig' \
+            --pattern 'rune-mcp-*' \
             --dir _downstream/rune-mcp
+
+          bash .github/scripts/release-signing.sh verify-downstream \
+            release-keys.pem _downstream/runed _downstream/rune-mcp _downstream/verified.sha256
 
           # Downstream assets are now named by build OS (e.g. ubuntu-2204 /
           # mac-14) rather than GOOS — see CryptoLabInc/runed#9 and the matching
@@ -293,8 +318,18 @@ jobs:
             fi
             echo "$name"
           }
-          runed_sha()   { awk '{print $1}'                  "_downstream/runed/$1.sha256"; }
-          runemcp_sha() { awk -v f="$1" '$2 == f {print $1}' _downstream/rune-mcp/checksums.txt; }
+          # sha256 of a downstream asset, from the verified (re-hashed) list only
+          verified_sha() {
+            local sha
+            sha=$(awk -v f="$1" '$2 == f {print $1}' _downstream/verified.sha256)
+            if [ -z "$sha" ]; then
+              echo "::error::no verified sha256 for downstream asset $1" >&2
+              return 1
+            fi
+            echo "$sha"
+          }
+          runed_sha()   { verified_sha "$1"; }
+          runemcp_sha() { verified_sha "$1"; }
 
           # Resolve asset name + checksum once per platform.
           RUNED_DARWIN_ARM64=$(runed_tarball darwin arm64); RUNED_DARWIN_ARM64_SHA=$(runed_sha "$RUNED_DARWIN_ARM64")
@@ -385,12 +420,13 @@ jobs:
           jq . dist/manifest.json > /dev/null
           cat dist/manifest.json
 
-      - name: Publish prerelease
+      - name: Create draft prerelease
         if: github.event_name != 'workflow_dispatch' || !inputs.dry_run
         uses: softprops/action-gh-release@v3
         with:
           tag_name: ${{ steps.version.outputs.version }}
           name: rune CLI ${{ steps.version.outputs.version }}
+          draft: true
           prerelease: true
           files: |
             dist/rune-linux-amd64
@@ -400,3 +436,51 @@ jobs:
             dist/manifest.json
           fail_on_unmatched_files: true
           generate_release_notes: true
+
+  sign:
+    name: Sign manifest and checksums
+    needs: release
+    if: github.event_name != 'workflow_dispatch' || !inputs.dry_run
+    runs-on: ubuntu-latest
+    environment: release-signing
+    permissions:
+      contents: write  # upload .sig assets to the draft
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.release.outputs.version }}
+
+      - name: Sign and self-verify
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.release.outputs.version }}
+          RELEASE_SIGNING_KEY: ${{ secrets.RELEASE_SIGNING_KEY }}
+        run: |
+          bash .github/scripts/release-signing.sh sign release-keys.pem "$VERSION" \
+            manifest.json checksums.txt
+
+  publish:
+    name: Publish prerelease
+    needs: [release, sign]
+    if: github.event_name != 'workflow_dispatch' || !inputs.dry_run
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write  # gh release edit --draft=false
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ needs.release.outputs.version }}
+
+      - name: Verify signatures on the draft and publish
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          VERSION: ${{ needs.release.outputs.version }}
+        run: |
+          bash .github/scripts/release-signing.sh publish release-keys.pem "$VERSION" \
+            manifest.json checksums.txt
