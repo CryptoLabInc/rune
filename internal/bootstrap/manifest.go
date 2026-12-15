@@ -61,12 +61,22 @@ var (
 	ErrNoArtifactForPlatform      = errors.New("manifest: no artifacts for this platform")
 )
 
+// FetchManifest downloads the manifest and its detached signature
+// ("<url>.sig") and verifies the signature before parsing anything.
+// RUNE_MANIFEST, when set, replaces manifestURL and gets the same checks.
 func FetchManifest(ctx context.Context, manifestURL string, logf func(string, ...any)) (*Manifest, error) {
 	if v := os.Getenv(envManifest); v != "" {
 		manifestURL = v
 	}
 	if manifestURL == "" {
 		return nil, errors.New("manifest: no URL provided (default missing; set RUNE_MANIFEST?)")
+	}
+	if err := checkManifestURL(manifestURL); err != nil {
+		return nil, err
+	}
+	sigLoc, err := sigURL(manifestURL)
+	if err != nil {
+		return nil, fmt.Errorf("manifest: %w", err)
 	}
 
 	// Only the network fetch is retried; a transient GitHub CDN 504 should
@@ -75,10 +85,35 @@ func FetchManifest(ctx context.Context, manifestURL string, logf func(string, ..
 	var body []byte
 	if err := withRetry(ctx, logf, "fetch manifest", func() error {
 		var ferr error
-		body, ferr = fetchManifestBody(ctx, manifestURL)
+		body, ferr = fetchManifestBody(ctx, manifestURL, maxManifestBody)
 		return ferr
 	}); err != nil {
 		return nil, err
+	}
+
+	// A 404 on the signature is final (not retried): it means "unsigned".
+	var sig []byte
+	sigMissing := false
+	if err := withRetry(ctx, logf, "fetch manifest signature", func() error {
+		var ferr error
+		sig, ferr = fetchManifestBody(ctx, sigLoc, maxSigBody)
+		var se *httpStatusError
+		if errors.As(ferr, &se) && se.code == http.StatusNotFound {
+			sigMissing = true
+			return nil
+		}
+		return ferr
+	}); err != nil {
+		return nil, err
+	}
+
+	if sigMissing {
+		if !allowUnsigned() {
+			return nil, fmt.Errorf("%w: %s (refusing an unsigned manifest)", ErrSignatureMissing, sigLoc)
+		}
+		_, _ = fmt.Fprintf(unsignedWarnOut, "rune: WARNING: %s=1: using UNSIGNED manifest %s (no %s)\n", envAllowUnsigned, manifestURL, sigLoc)
+	} else if err := VerifyReleaseSignature(body, sig); err != nil {
+		return nil, fmt.Errorf("manifest %s: %w", manifestURL, err)
 	}
 
 	// No-op for unknown fields on older binaries rather than block update
@@ -96,9 +131,34 @@ func FetchManifest(ctx context.Context, manifestURL string, logf func(string, ..
 	return &m, nil
 }
 
-// fetchManifestBody performs a single manifest GET and returns the raw
-// body. It is the retryable unit wrapped by FetchManifest's withRetry.
-func fetchManifestBody(ctx context.Context, manifestURL string) ([]byte, error) {
+const (
+	maxManifestBody = 1 << 20 // multi-MB would be misconfiguration
+	maxSigBody      = 4 << 10 // a P-384 DER signature is ~104 bytes
+)
+
+type httpStatusError struct {
+	url  string
+	code int
+}
+
+func (e *httpStatusError) Error() string {
+	return fmt.Sprintf("manifest: GET %s: HTTP %d", e.url, e.code)
+}
+
+// Manifest fetches re-check every redirect hop, so an https URL cannot be
+// bounced to plain http on a remote host.
+var manifestHTTPClient = &http.Client{
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		if len(via) >= 10 {
+			return errors.New("stopped after 10 redirects")
+		}
+		return checkManifestURLParsed(req.URL)
+	},
+}
+
+// fetchManifestBody performs a single GET and returns the raw body. It is
+// the retryable unit wrapped by FetchManifest's withRetry.
+func fetchManifestBody(ctx context.Context, manifestURL string, maxBody int64) ([]byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, defaultManifestFetchTimeout)
 	defer cancel()
 
@@ -107,22 +167,21 @@ func fetchManifestBody(ctx context.Context, manifestURL string) ([]byte, error) 
 		return nil, fmt.Errorf("manifest: build request: %w", err)
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := manifestHTTPClient.Do(req)
 	if err != nil {
 		return nil, fmt.Errorf("manifest: GET %s: %w", manifestURL, err)
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("manifest: GET %s: HTTP %d", manifestURL, resp.StatusCode)
+		return nil, &httpStatusError{url: manifestURL, code: resp.StatusCode}
 	}
 
-	const maxBody = 1 << 20 // multi-MB would be misconfiguration
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxBody+1))
 	if err != nil {
 		return nil, fmt.Errorf("manifest: read body: %w", err)
 	}
 	if int64(len(body)) > maxBody {
-		return nil, fmt.Errorf("manifest: body exceeds %d bytes", maxBody)
+		return nil, fmt.Errorf("manifest: body of %s exceeds %d bytes", manifestURL, maxBody)
 	}
 
 	return body, nil

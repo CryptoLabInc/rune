@@ -29,6 +29,7 @@ temp/
 keys/
 *.pem
 *.key
+!/release-keys.pem
 
 # Environment
 .env
