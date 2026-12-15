@@ -109,6 +109,8 @@ go vet ./...
 go test -race ./...
 ```
 
+Release downloads are checked against the signing keys in [`release-keys.pem`](release-keys.pem): the CLI refuses a `manifest.json` without a valid `manifest.json.sig`, and the plugin bootstrap refuses a `checksums.txt` without a valid `checksums.txt.sig`. Manifest URLs, including `RUNE_MANIFEST` and `--manifest-url`, must be https (plain http only on localhost); for local testing against an unsigned release, set `RUNE_ALLOW_UNSIGNED=1`, which only covers a missing signature, never an invalid one.
+
 Pull requests should keep agent-specific integration thin and leave installation, updates, and supervision in the shared bootstrap layer.
 
 ## License
