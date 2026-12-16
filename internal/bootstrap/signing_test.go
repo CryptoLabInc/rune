@@ -140,11 +140,14 @@ func TestParseReleaseKeys(t *testing.T) {
 	})
 }
 
-// The committed key file must always parse; an empty set is allowed until
-// the real keys are added.
+// The committed key file must hold the primary and backup keys.
 func TestEmbeddedReleaseKeysParse(t *testing.T) {
-	if _, err := ParseReleaseKeys(rune.ReleaseKeysPEM); err != nil {
+	keys, err := ParseReleaseKeys(rune.ReleaseKeysPEM)
+	if err != nil {
 		t.Fatalf("release-keys.pem: %v", err)
+	}
+	if len(keys) != 2 {
+		t.Fatalf("release-keys.pem holds %d keys, want 2 (primary and backup)", len(keys))
 	}
 }
 
