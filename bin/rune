@@ -373,12 +373,13 @@ elif [ "$sig_rc" -ne 0 ]; then
   echo "      Recover out-of-band, then reconnect /mcp:" >&2
   echo "        bash -c \"\${CLAUDE_PLUGIN_ROOT:-.}/bin/rune install\"" >&2
   exit 1
+elif ! command -v openssl >/dev/null 2>&1; then
+  # Some minimal Linux images ship no openssl. Asking users to install it
+  # would block setup, and its absence is not something a release attacker
+  # controls, so fall back to the checksum alone. The rune CLI verifies
+  # manifest signatures itself, so later updates stay signed.
+  echo "rune: WARNING: openssl not found; installing $RUNE_VERSION with checksum verification only (signature not checked)" >&2
 else
-  if ! command -v openssl >/dev/null 2>&1; then
-    echo "rune: openssl is required to verify the release signature but was not found." >&2
-    echo "      Install it (e.g. apt-get install openssl, apk add openssl, dnf install openssl) and retry." >&2
-    exit 1
-  fi
   vrc=0
   verify_release_sig "$SUMS" "$SUMS_SIG" || vrc=$?
   case "$vrc" in

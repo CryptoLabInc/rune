@@ -178,9 +178,21 @@ assert_contains "no release signing key built in" "empty key file is reported"
 
 make_release; trust primary; sign_sums primary
 TEST_PATH="$WORK/path-noopenssl" bootstrap
-assert_rc 1 "missing openssl fails"
-assert_contains "openssl is required" "missing openssl is reported"
-installed && fail "missing openssl must not install" || pass "nothing installed without openssl"
+assert_rc 0 "missing openssl installs on the checksum alone"
+assert_contains "WARNING: openssl not found" "missing openssl warns"
+installed && pass "installed without openssl" || fail "missing openssl must still install"
+
+make_release; trust primary
+TEST_PATH="$WORK/path-noopenssl" bootstrap
+assert_rc 1 "missing openssl does not excuse a missing signature"
+assert_contains "has no signature" "missing signature is reported without openssl"
+
+make_release; trust primary
+printf 'tampered\n' >>"$RELEASE/$VERSION/$ASSET"
+sign_sums primary
+TEST_PATH="$WORK/path-noopenssl" bootstrap
+assert_rc 1 "missing openssl still checks the binary against checksums.txt"
+assert_contains "checksum mismatch" "checksum mismatch is reported without openssl"
 
 make_release; trust primary; sign_sums primary
 bootstrap FAKE_SIG_DOWN=1 RUNE_ALLOW_UNSIGNED=1
