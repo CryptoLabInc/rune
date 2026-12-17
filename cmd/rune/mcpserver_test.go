@@ -25,10 +25,10 @@ func TestRunMCPServer_InstallErrorFailFast(t *testing.T) {
 	t.Setenv("RUNED_HOME", filepath.Join(dir, "runed"))
 
 	// Fail-fast error: unsupported manifest version
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signed(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"version": 999}`))
-	}))
+	})))
 	t.Cleanup(srv.Close)
 	t.Setenv("RUNE_MANIFEST", srv.URL)
 

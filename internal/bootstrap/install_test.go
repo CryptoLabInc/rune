@@ -90,7 +90,7 @@ func newFixture(t *testing.T) *installFixture {
 		_, _ = w.Write(fx.cli)
 	})
 
-	fx.srv = httptest.NewServer(mux)
+	fx.srv = httptest.NewServer(signedHandler(t, useTestKey(t), mux))
 	t.Cleanup(fx.srv.Close)
 
 	return fx
@@ -446,7 +446,7 @@ func tarballManifestServer(t *testing.T, runedTar, mcpTar []byte) string {
 	mux.HandleFunc("/runed.tar.gz", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(runedTar) })
 	mux.HandleFunc("/rune-mcp.tar.gz", func(w http.ResponseWriter, r *http.Request) { _, _ = w.Write(mcpTar) })
 
-	srv = httptest.NewServer(mux)
+	srv = httptest.NewServer(signedHandler(t, useTestKey(t), mux))
 	t.Cleanup(srv.Close)
 
 	return srv.URL + "/manifest.json"

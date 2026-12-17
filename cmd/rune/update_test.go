@@ -38,7 +38,7 @@ func updateManifestServer(t *testing.T, runeMCPVer, runedVer string) string {
 		_ = json.NewEncoder(w).Encode(m)
 	})
 
-	srv := httptest.NewServer(mux)
+	srv := httptest.NewServer(signed(mux))
 	t.Cleanup(srv.Close)
 
 	return srv.URL + "/manifest.json"
@@ -195,7 +195,7 @@ func dummyUpdateServer(t *testing.T, mcpBytes []byte, mcpVer, runedVer string) s
 		_, _ = w.Write(mcpBytes)
 	})
 
-	srv = httptest.NewServer(mux)
+	srv = httptest.NewServer(signed(mux))
 	t.Cleanup(srv.Close)
 
 	return srv.URL + "/manifest.json"
@@ -244,7 +244,7 @@ func cliUpdateServerWithPlugin(t *testing.T, cliBytes []byte, cliVer, pluginVer,
 		_, _ = w.Write(cliBytes)
 	})
 
-	srv = httptest.NewServer(mux)
+	srv = httptest.NewServer(signed(mux))
 	t.Cleanup(srv.Close)
 
 	return srv.URL + "/manifest.json"
@@ -497,7 +497,7 @@ func runedUpdateServer(t *testing.T, runedBytes []byte, runedVer, mcpVer string)
 		_, _ = w.Write(runedBytes)
 	})
 
-	srv = httptest.NewServer(mux)
+	srv = httptest.NewServer(signed(mux))
 	t.Cleanup(srv.Close)
 
 	return srv.URL + "/manifest.json"
@@ -677,7 +677,7 @@ func pluginOutdatedServer(t *testing.T, mcpBytes []byte, mcpVer, runedVer, plugi
 		w.Header().Set("Content-Length", fmt.Sprintf("%d", len(mcpBytes)))
 		_, _ = w.Write(mcpBytes)
 	})
-	srv = httptest.NewServer(mux)
+	srv = httptest.NewServer(signed(mux))
 	t.Cleanup(srv.Close)
 
 	return srv.URL + "/manifest.json"

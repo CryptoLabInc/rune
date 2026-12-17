@@ -45,3 +45,9 @@ jobs:
 
       - name: go test
         run: go test -race -count=1 ./...
+
+      - name: bin/rune signature check
+        run: bash test/bin-rune-signature.sh
+
+      - name: release signing script check
+        run: bash test/release-signing-script.sh

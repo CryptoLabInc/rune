@@ -1,6 +1,7 @@
 package bootstrap
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -35,10 +36,11 @@ func fullManifestJSON(extraFields string) string {
 }
 
 func TestFetchManifest_HappyPath(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	k := useTestKey(t)
+	srv := httptest.NewServer(signedHandler(t, k, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(fullManifestJSON("")))
-	}))
+	})))
 	defer srv.Close()
 
 	m, err := FetchManifest(context.Background(), srv.URL, nil)
@@ -67,12 +69,13 @@ func TestFetchManifest_HappyPath(t *testing.T) {
 }
 
 func TestFetchManifest_EnvOverride(t *testing.T) {
+	k := useTestKey(t)
 	served := false
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedHandler(t, k, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		served = true
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(fullManifestJSON("")))
-	}))
+	})))
 	defer srv.Close()
 
 	t.Setenv(envManifest, srv.URL)
@@ -85,10 +88,11 @@ func TestFetchManifest_EnvOverride(t *testing.T) {
 }
 
 func TestFetchManifest_RejectsUnsupportedVersion(t *testing.T) {
+	k := useTestKey(t)
 	body := strings.Replace(fullManifestJSON(""), `"version": 1`, `"version": 99`, 1)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedHandler(t, k, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(body))
-	}))
+	})))
 	defer srv.Close()
 
 	_, err := FetchManifest(context.Background(), srv.URL, nil)
@@ -98,10 +102,11 @@ func TestFetchManifest_RejectsUnsupportedVersion(t *testing.T) {
 }
 
 func TestFetchManifest_RejectsEmptyPlatforms(t *testing.T) {
+	k := useTestKey(t)
 	body := `{"version":1,"rune_mcp_version":"v0.1.0","runed_version":"v0.1.0","platforms":{}}`
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedHandler(t, k, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(body))
-	}))
+	})))
 	defer srv.Close()
 
 	_, err := FetchManifest(context.Background(), srv.URL, nil)
@@ -113,9 +118,10 @@ func TestFetchManifest_RejectsEmptyPlatforms(t *testing.T) {
 // Unknown fields must be tolerated: deployed binaries poll the shared
 // "latest" channel, whose manifest gains fields over time.
 func TestFetchManifest_ToleratesUnknownFields(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	k := useTestKey(t)
+	srv := httptest.NewServer(signedHandler(t, k, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = w.Write([]byte(fullManifestJSON(`, "future_field": "ignored"`)))
-	}))
+	})))
 	defer srv.Close()
 
 	m, err := FetchManifest(context.Background(), srv.URL, nil)
@@ -128,10 +134,11 @@ func TestFetchManifest_ToleratesUnknownFields(t *testing.T) {
 }
 
 func TestFetchManifest_HTTPError(t *testing.T) {
+	k := useTestKey(t)
 	fastRetry(t)
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	srv := httptest.NewServer(signedHandler(t, k, http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "not found", http.StatusNotFound)
-	}))
+	})))
 	defer srv.Close()
 
 	_, err := FetchManifest(context.Background(), srv.URL, nil)
@@ -143,16 +150,23 @@ func TestFetchManifest_HTTPError(t *testing.T) {
 // TestFetchManifest_RetriesTransient verifies a transient 5xx (e.g. a
 // GitHub CDN 504) is retried and the fetch ultimately succeeds.
 func TestFetchManifest_RetriesTransient(t *testing.T) {
+	k := useTestKey(t)
 	fastRetry(t)
 	var attempts int
+	body := []byte(fullManifestJSON(""))
+	sig := signBytes(t, k, body)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if strings.HasSuffix(r.URL.Path, ".sig") {
+			_, _ = w.Write(sig)
+			return
+		}
 		attempts++
 		if attempts < 3 {
 			http.Error(w, "gateway timeout", http.StatusGatewayTimeout)
 			return
 		}
 		w.Header().Set("Content-Type", "application/json")
-		_, _ = w.Write([]byte(fullManifestJSON("")))
+		_, _ = w.Write(body)
 	}))
 	defer srv.Close()
 
@@ -198,5 +212,156 @@ func TestArtifactsForCurrentPlatform_IncompleteArtifact(t *testing.T) {
 	_, err := m.ArtifactsForCurrentPlatform()
 	if err == nil || !strings.Contains(err.Error(), "rune_mcp") {
 		t.Errorf("want missing-artifact error for rune_mcp, got %v", err)
+	}
+}
+
+// manifestServer serves body at every path and sig (when non-nil) at every
+// "*.sig" path; a nil sig answers 404 like a release without a signature.
+func manifestServer(t *testing.T, body, sig []byte) (*httptest.Server, *[]string) {
+	t.Helper()
+	var paths []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		paths = append(paths, r.URL.Path)
+		if strings.HasSuffix(r.URL.Path, ".sig") {
+			if sig == nil {
+				http.NotFound(w, r)
+				return
+			}
+			_, _ = w.Write(sig)
+			return
+		}
+		_, _ = w.Write(body)
+	}))
+	t.Cleanup(srv.Close)
+	return srv, &paths
+}
+
+func captureUnsignedWarnings(t *testing.T) *bytes.Buffer {
+	t.Helper()
+	var buf bytes.Buffer
+	orig := unsignedWarnOut
+	unsignedWarnOut = &buf
+	t.Cleanup(func() { unsignedWarnOut = orig })
+	return &buf
+}
+
+func TestFetchManifest_FetchesSigNextToManifest(t *testing.T) {
+	k := useTestKey(t)
+	body := []byte(fullManifestJSON(""))
+	srv, paths := manifestServer(t, body, signBytes(t, k, body))
+
+	if _, err := FetchManifest(context.Background(), srv.URL+"/releases/download/v1.2.3/manifest.json", nil); err != nil {
+		t.Fatalf("FetchManifest: %v", err)
+	}
+	want := []string{"/releases/download/v1.2.3/manifest.json", "/releases/download/v1.2.3/manifest.json.sig"}
+	if strings.Join(*paths, ",") != strings.Join(want, ",") {
+		t.Errorf("requests = %v, want %v", *paths, want)
+	}
+}
+
+func TestFetchManifest_MissingSignatureFails(t *testing.T) {
+	useTestKey(t)
+	fastRetry(t)
+	t.Setenv(envAllowUnsigned, "")
+	srv, _ := manifestServer(t, []byte(fullManifestJSON("")), nil)
+
+	_, err := FetchManifest(context.Background(), srv.URL+"/manifest.json", nil)
+	if !errors.Is(err, ErrSignatureMissing) {
+		t.Fatalf("want ErrSignatureMissing, got %v", err)
+	}
+	if !strings.Contains(err.Error(), srv.URL+"/manifest.json.sig") {
+		t.Errorf("error should name the signature URL: %v", err)
+	}
+}
+
+func TestFetchManifest_MissingSignatureAllowedByEnv(t *testing.T) {
+	useTestKey(t)
+	fastRetry(t)
+	t.Setenv(envAllowUnsigned, "1")
+	warn := captureUnsignedWarnings(t)
+	srv, _ := manifestServer(t, []byte(fullManifestJSON("")), nil)
+
+	m, err := FetchManifest(context.Background(), srv.URL+"/manifest.json", nil)
+	if err != nil {
+		t.Fatalf("RUNE_ALLOW_UNSIGNED=1 with no signature should proceed: %v", err)
+	}
+	if m.Version != 1 {
+		t.Errorf("Version = %d", m.Version)
+	}
+	if !strings.Contains(warn.String(), "WARNING") || !strings.Contains(warn.String(), envAllowUnsigned) {
+		t.Errorf("want an unsigned-manifest warning, got %q", warn.String())
+	}
+}
+
+func TestFetchManifest_WrongKeyFailsEvenWithEnv(t *testing.T) {
+	useTestKey(t)
+	t.Setenv(envAllowUnsigned, "1")
+	body := []byte(fullManifestJSON(""))
+	srv, _ := manifestServer(t, body, signBytes(t, newTestKey(t), body))
+
+	_, err := FetchManifest(context.Background(), srv.URL+"/manifest.json", nil)
+	if !errors.Is(err, ErrSignatureMismatch) {
+		t.Fatalf("want ErrSignatureMismatch, got %v", err)
+	}
+	if !strings.Contains(err.Error(), srv.URL+"/manifest.json") {
+		t.Errorf("error should name the manifest URL: %v", err)
+	}
+}
+
+func TestFetchManifest_TamperedBodyFails(t *testing.T) {
+	k := useTestKey(t)
+	signed := []byte(fullManifestJSON(""))
+	tampered := []byte(strings.Replace(fullManifestJSON(""), `"sha256": "aaa"`, `"sha256": "bbb"`, 1))
+	srv, _ := manifestServer(t, tampered, signBytes(t, k, signed))
+
+	_, err := FetchManifest(context.Background(), srv.URL+"/manifest.json", nil)
+	if !errors.Is(err, ErrSignatureMismatch) {
+		t.Fatalf("want ErrSignatureMismatch, got %v", err)
+	}
+}
+
+func TestFetchManifest_ZeroKeysFails(t *testing.T) {
+	t.Cleanup(UseReleaseKeysForTest())
+	body := []byte(fullManifestJSON(""))
+	srv, _ := manifestServer(t, body, signBytes(t, newTestKey(t), body))
+
+	_, err := FetchManifest(context.Background(), srv.URL+"/manifest.json", nil)
+	if !errors.Is(err, ErrNoReleaseKeys) {
+		t.Fatalf("want ErrNoReleaseKeys, got %v", err)
+	}
+}
+
+func TestFetchManifest_RejectsPlainHTTPRemote(t *testing.T) {
+	useTestKey(t)
+	t.Setenv(envAllowUnsigned, "1") // the escape hatch does not cover http
+	for _, u := range []string{"http://example.com/manifest.json", "file:///tmp/manifest.json"} {
+		_, err := FetchManifest(context.Background(), u, nil)
+		if !errors.Is(err, ErrInsecureManifestURL) {
+			t.Errorf("%s: want ErrInsecureManifestURL, got %v", u, err)
+		}
+	}
+}
+
+// The check applies to the URL actually fetched, after RUNE_MANIFEST.
+func TestFetchManifest_RejectsPlainHTTPFromEnv(t *testing.T) {
+	useTestKey(t)
+	t.Setenv(envManifest, "http://example.com/manifest.json")
+	_, err := FetchManifest(context.Background(), "https://github.com/CryptoLabInc/rune/releases/latest/download/manifest.json", nil)
+	if !errors.Is(err, ErrInsecureManifestURL) {
+		t.Fatalf("want ErrInsecureManifestURL, got %v", err)
+	}
+}
+
+func TestFetchManifest_RejectsRedirectToPlainHTTP(t *testing.T) {
+	useTestKey(t)
+	fastRetry(t)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "http://example.com/manifest.json", http.StatusFound)
+	}))
+	t.Cleanup(srv.Close)
+
+	_, err := FetchManifest(context.Background(), srv.URL+"/manifest.json", nil)
+	if !errors.Is(err, ErrInsecureManifestURL) {
+		t.Fatalf("want ErrInsecureManifestURL, got %v", err)
 	}
 }

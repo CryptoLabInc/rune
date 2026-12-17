@@ -97,10 +97,14 @@ mkdir -p "$RUNE_HOME"
 LOCK_DIR="$RUNE_HOME/bootstrap.lock.d"
 TMP=""
 SUMS=""
+SUMS_SIG=""
+KEYS_DIR=""
 OWNER_TOKEN=""
 cleanup() {
   [ -n "$TMP" ] && rm -f "$TMP"
   [ -n "$SUMS" ] && rm -f "$SUMS"
+  [ -n "$SUMS_SIG" ] && rm -f "$SUMS_SIG"
+  [ -n "$KEYS_DIR" ] && rm -rf "$KEYS_DIR"
   # Release lock after checking token is valid or not
   if [ -n "$OWNER_TOKEN" ] && [ "$(cat "$LOCK_DIR/owner" 2>/dev/null || true)" = "$OWNER_TOKEN" ]; then
     rm -f "$LOCK_DIR/owner" 2>/dev/null || true
@@ -112,7 +116,8 @@ cleanup() {
 # - `mcp-server`: MCP entrypoint run by Claude Code session with ~30s timeout.
 #                 SIGKILL after timeout skip cleanup which leave unreleased bootstrap lock;
 #                 so overall time should be less than 30s.
-#                 Worst case: API resolve up to 7s + binary download up to 13s + checksum up to 7s
+#                 Worst case: API resolve up to 7s + binary download up to 13s
+#                 + checksum up to 7s + checksum signature up to 7s
 # - other: matched with each downloaded binaries' deadline
 if [ "${1:-}" = mcp-server ]; then
   NET_RETRY=3; NET_RETRY_DELAY=1; NET_RETRY_MAXTIME=3
@@ -129,6 +134,35 @@ fetch() {
   curl --fail --silent --show-error --location --connect-timeout 5 \
        --retry "$NET_RETRY" --retry-delay "$NET_RETRY_DELAY" \
        --retry-max-time "$NET_RETRY_MAXTIME" "$@"
+}
+
+# Release signing public keys ship with the plugin, next to bin/
+PLUGIN_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+RELEASE_KEYS="$PLUGIN_ROOT/release-keys.pem"
+
+# verify_release_sig <file> <sig>: 0 when any PUBLIC KEY block in
+# $RELEASE_KEYS verifies <sig> (DER ECDSA over SHA-384, as made by
+# `openssl dgst -sha384 -sign`) for <file>; 1 on mismatch; 2 when the key
+# file holds no key at all.
+verify_release_sig() {
+  local file="$1" sig="$2" blk n=0
+  KEYS_DIR="$(mktemp -d "${TMPDIR:-/tmp}/rune-bootstrap-keys-XXXXXX")" || return 1
+  if [ -f "$RELEASE_KEYS" ]; then
+    awk -v dir="$KEYS_DIR" '
+      /^-----BEGIN PUBLIC KEY-----/ { n++; out = dir "/key" n ".pem"; inblk = 1 }
+      inblk { print > out }
+      /^-----END PUBLIC KEY-----/ { if (inblk) close(out); inblk = 0 }
+    ' "$RELEASE_KEYS" || return 1
+  fi
+  for blk in "$KEYS_DIR"/key*.pem; do
+    [ -f "$blk" ] || continue
+    n=$((n + 1))
+    if openssl dgst -sha384 -verify "$blk" -signature "$sig" "$file" >/dev/null 2>&1; then
+      return 0
+    fi
+  done
+  [ "$n" -gt 0 ] || return 2
+  return 1
 }
 
 # Lock waiting budget to exit before Claude code MCP spawn timeout (~30s)
@@ -318,6 +352,47 @@ if ! fetch --max-time "$NET_CHECKSUM_MAXTIME" "$RELEASE_BASE/checksums.txt" -o "
   echo "      Recover out-of-band, then reconnect /mcp:" >&2
   echo "        bash -c \"\${CLAUDE_PLUGIN_ROOT:-.}/bin/rune install\"" >&2
   exit 1
+fi
+
+# checksums.txt must be signed by a CryptoLab release key. RUNE_ALLOW_UNSIGNED=1
+# (local testing only) tolerates a MISSING signature; an invalid one always fails.
+SUMS_SIG="$(mktemp -t rune-bootstrap-sig-XXXXXX)"
+sig_rc=0
+sig_code="$(fetch --max-time "$NET_CHECKSUM_MAXTIME" --write-out '%{http_code}' \
+  "$RELEASE_BASE/checksums.txt.sig" -o "$SUMS_SIG")" || sig_rc=$?
+if [ "$sig_rc" -ne 0 ] && [ "$sig_code" = 404 ]; then
+  if [ "${RUNE_ALLOW_UNSIGNED:-}" != 1 ]; then
+    echo "rune: checksums.txt for $RUNE_VERSION has no signature (checksums.txt.sig not found); refusing to install." >&2
+    echo "      $RELEASE_BASE/checksums.txt.sig" >&2
+    exit 1
+  fi
+  echo "rune: WARNING: RUNE_ALLOW_UNSIGNED=1: checksums.txt for $RUNE_VERSION is UNSIGNED; installing without signature verification" >&2
+elif [ "$sig_rc" -ne 0 ]; then
+  echo "rune: could not download checksums.txt.sig ($RUNE_VERSION) after retries." >&2
+  echo "      The release endpoint may be slow or temporarily unavailable (e.g. HTTP 504)." >&2
+  echo "      Recover out-of-band, then reconnect /mcp:" >&2
+  echo "        bash -c \"\${CLAUDE_PLUGIN_ROOT:-.}/bin/rune install\"" >&2
+  exit 1
+elif ! command -v openssl >/dev/null 2>&1; then
+  # Some minimal Linux images ship no openssl. Asking users to install it
+  # would block setup, and its absence is not something a release attacker
+  # controls, so fall back to the checksum alone. The rune CLI verifies
+  # manifest signatures itself, so later updates stay signed.
+  echo "rune: WARNING: openssl not found; installing $RUNE_VERSION with checksum verification only (signature not checked)" >&2
+else
+  vrc=0
+  verify_release_sig "$SUMS" "$SUMS_SIG" || vrc=$?
+  case "$vrc" in
+    0) ;;
+    2)
+      echo "rune: no release signing key built in ($RELEASE_KEYS has none); cannot verify checksums.txt for $RUNE_VERSION" >&2
+      exit 1
+      ;;
+    *)
+      echo "rune: signature mismatch: checksums.txt for $RUNE_VERSION is not signed by a CryptoLab release key; refusing to install." >&2
+      exit 1
+      ;;
+  esac
 fi
 
 EXPECTED="$(grep " $ASSET\$" "$SUMS" | cut -d' ' -f1 || true)"

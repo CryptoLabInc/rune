@@ -56,7 +56,7 @@ func TestRunInstall_JSONHappyPath(t *testing.T) {
 
 	mux.HandleFunc("/runed", serve(runed))
 	mux.HandleFunc("/rune-mcp", serve(mcp))
-	srv = httptest.NewServer(mux)
+	srv = httptest.NewServer(signed(mux))
 	t.Cleanup(srv.Close)
 
 	var stdout, stderr bytes.Buffer
